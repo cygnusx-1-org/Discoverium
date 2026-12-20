@@ -26,23 +26,24 @@ App recordLatestVersionChange(App currentApp, App newApp, {DateTime? now}) {
   return newApp.copyWith(
     latestVersionChangedAt: changedAt,
     releaseDate: useDetectionDate ? changedAt : newApp.releaseDate,
+    skippedVersion: versionChanged ? null : newApp.skippedVersion,
   );
 }
 
 /// Update checking and pending-update bookkeeping for [AppsProvider].
 extension AppsProviderUpdates on AppsProvider {
   /// Fetches the latest [App] metadata from its source WITHOUT persisting it.
-  /// Returns null if the app is missing, disabled, or has a pending repo
-  /// rename.
+  /// Returns null if the app is missing, disabled (unless [allowDisabled]),
+  /// or has a pending repo rename.
   ///
   /// Keeping fetch and save separate lets [checkUpdates] batch many checks into
   /// a few [saveApps] calls instead of saving (and triggering a full UI
   /// rebuild) once per app.
-  Future<App?> fetchUpdate(String appId) async {
+  Future<App?> fetchUpdate(String appId, {bool allowDisabled = false}) async {
     final App? currentApp = apps[appId]?.app;
     // Pause update checks until the user resolves a pending repo rename.
     if (currentApp == null ||
-        currentApp.disabled ||
+        (!allowDisabled && currentApp.disabled) ||
         currentApp.hasPendingRepoRename) {
       return null;
     }
@@ -140,10 +141,10 @@ extension AppsProviderUpdates on AppsProvider {
     }
   }
 
-  Future<App?> checkUpdate(String appId) async {
+  Future<App?> checkUpdate(String appId, {bool allowDisabled = false}) async {
     final App? currentApp = apps[appId]?.app;
     if (currentApp == null) return null;
-    final App? newApp = await fetchUpdate(appId);
+    final App? newApp = await fetchUpdate(appId, allowDisabled: allowDisabled);
     if (newApp == null) {
       return null;
     }
@@ -362,9 +363,11 @@ extension AppsProviderUpdates on AppsProvider {
         }
       }
 
-      await Future.wait(
-        List.generate(min(maxConcurrent, appIds.length), (_) => worker()),
-        eagerError: true,
+      await HttpService.withUpdateRequestCache(
+        () => Future.wait(
+          List.generate(min(maxConcurrent, appIds.length), (_) => worker()),
+          eagerError: true,
+        ),
       );
       if (fetched.isNotEmpty) {
         await saveApps(fetched, reuseInstalledInfo: true);

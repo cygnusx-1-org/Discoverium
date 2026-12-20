@@ -15,4 +15,9 @@
     <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
         <item name="android:windowBackground">?android:colorBackground</item>
     </style>
+    <!-- Applied to the activity theme to tell WebViews whether the app is dark.
+         android:isLightTheme exists from API 29 (values-v29); below that they
+         are empty and applying them changes nothing. -->
+    <style name="LightWebView" />
+    <style name="DarkWebView" />
 </resources>

@@ -3,7 +3,6 @@
 // Exposes related functions such as those used to add, remove, download, and install Apps.
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -11,7 +10,6 @@ import 'dart:typed_data';
 import 'package:android_package_manager/android_package_manager.dart';
 import 'package:battery_plus/battery_plus.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:crypto/crypto.dart';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:obtainium/custom_errors.dart';
@@ -29,8 +27,10 @@ import 'package:obtainium/providers/apps_provider_install.dart';
 import 'package:obtainium/providers/apps_provider_lifecycle.dart';
 import 'package:obtainium/providers/apps_provider_updates.dart';
 
+import 'package:obtainium/utils/apk_version_hash.dart';
 import 'package:obtainium/utils/bg_update_guards.dart';
 import 'package:obtainium/utils/cache_dir_utils.dart';
+import 'package:obtainium/utils/min_update_age.dart';
 import 'package:obtainium/utils/signing_cert_utils.dart';
 import 'package:obtainium/utils/translation_loader.dart';
 
@@ -130,7 +130,7 @@ class AppInMemory {
 
   bool get needsRefreshBeforeDownload =>
       app.settings.getBool('refreshBeforeDownload') ||
-      (app.apkUrls.isNotEmpty && app.apkUrls.first.value == 'placeholder');
+      hasPlaceholderApkUrls(app);
 
   bool get hasMultipleSigners {
     return installedInfo?.signingInfo?.hasMultipleSigners ?? false;
@@ -298,11 +298,6 @@ Future<File> downloadFileWithRetry(
   }
 }
 
-String _hashListOfLists(List<List<int>> data) {
-  final bytes = utf8.encode(jsonEncode(data));
-  return sha256.convert(bytes).toString().substring(0, 8);
-}
-
 Future<String> checkPartialDownloadHashDynamic(
   Map<String, dynamic> additionalSettings, {
   int startingSize = _partialHashCheckStartingSize,
@@ -353,23 +348,8 @@ Future<String> checkPartialDownloadHash(
             : tr('unexpectedError'),
       )..url = url;
     }
-    // Hash bytes, not chunks: how a body is split into chunks varies from one
-    // request to the next, so a hash over the chunk list (or the first N
-    // chunks) changed between identical downloads. The range asked for is
-    // bytes 0..bytesToGrab inclusive; a server that ignores it sends the whole
-    // file, of which only that much is kept.
-    final limit = bytesToGrab + 1;
-    final received = BytesBuilder(copy: false);
-    await for (final chunk in response.stream) {
-      received.add(chunk);
-      if (received.length >= limit) break;
-    }
-    final bytes = received.takeBytes();
-    // Hashed as one chunk, which is how a range response that arrived whole
-    // was hashed before, so those hashes stay the same.
-    return _hashListOfLists([
-      bytes.length > limit ? Uint8List.sublistView(bytes, 0, limit) : bytes,
-    ]);
+    final bytes = await readStreamPrefix(response.stream, bytesToGrab + 1);
+    return partialApkHash(bytes);
   } finally {
     await cancelStreamedResponse(response);
   }
@@ -390,9 +370,7 @@ Future<String?> checkETagHeader(
       return null;
     }
     final etag = response.headers[HttpHeaders.etagHeader]?.replaceAll('"', '');
-    return etag != null
-        ? sha256.convert(utf8.encode(etag)).toString().substring(0, 12)
-        : null;
+    return etag != null ? etagHash(etag) : null;
   } finally {
     await cancelStreamedResponse(response);
   }
@@ -885,11 +863,11 @@ Future<PackageInfo?> getInstalledInfo(String? packageName) async {
 }
 
 /// The on-device version of [app], as either its version code or version name
-/// depending on the app's `useVersionCodeAsOSVersion` setting. Null when the
+/// depending on the app's installed-version matching choice. Null when the
 /// app is not installed.
 String? realInstalledVersionOf(App app, PackageInfo? installedInfo) {
   if (installedInfo == null) return null;
-  return app.settings.getBool('useVersionCodeAsOSVersion')
+  return usesVersionCodeAsInstalledVersion(app.settings)
       ? installedInfo.versionCode?.toString()
       : installedInfo.versionName;
 }

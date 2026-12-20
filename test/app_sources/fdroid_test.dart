@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart';
 import 'package:obtainium/app_sources/fdroid.dart';
+import 'package:obtainium/providers/source_provider.dart' show SourceProvider;
 
 /// Jitsi Meet as f-droid.org lists it: one build of each version per ABI, the
 /// packages API giving only their versionCodes and suggesting the x86_64 one.
@@ -93,6 +94,35 @@ DateTime? _releaseDate(Map<int, DateTime> addedOn) => FDroid()
 
 void main() {
   final nativecodes = FDroid.parseNativecodes(_page);
+
+  group('F-Droid package URLs (#3584)', () {
+    const appId = 'org.proninyaroslav.libretorrent';
+    const pageUrl = 'https://f-droid.org/en/packages/$appId/';
+    const standardUrl = 'https://f-droid.org/packages/$appId/';
+
+    test('normalizes localized and direct links to the same URL', () {
+      final source = FDroid();
+      for (final url in [
+        'https://f-droid.org/packages/$appId',
+        'https://f-droid.org/pl/packages/$appId',
+        'https://f-droid.org/packages/$appId?ref=share#latest',
+        pageUrl,
+        standardUrl,
+      ]) {
+        expect(source.standardizeUrl(url), standardUrl, reason: url);
+      }
+    });
+
+    test('normalizes only the official host when selected manually', () {
+      String normalize(String url) => SourceProvider()
+          .getSource(url, overrideSource: FDroid().sourceIdentifier)
+          .standardizeUrl(url);
+
+      const custom = 'https://example.org/fdroid/packages/$appId';
+      expect(normalize(pageUrl), standardUrl);
+      expect(normalize(custom), custom);
+    });
+  });
 
   test('parseNativecodes reads the ABIs of each build on the page', () {
     expect(nativecodes, {

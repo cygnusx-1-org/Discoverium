@@ -288,7 +288,10 @@ class AppListTile extends StatelessWidget {
                   }
                 })
                 .catchError((e) {
-                  if (context.mounted) showError(e, context);
+                  final ctx = context.mounted
+                      ? context
+                      : appNavigatorKey.currentContext;
+                  if (ctx != null && ctx.mounted) showError(e, ctx);
                 });
           };
     return IconButton.filled(
@@ -363,6 +366,9 @@ class AppListTile extends StatelessWidget {
         !_app.disabled &&
         !_app.hasPendingRepoRename &&
         !isUpdateHealthIgnored(_app);
+    final hasAutoDisabledSetting = activeAutoDisabledSettingNotices(
+      _app,
+    ).isNotEmpty;
     // The button keeps its space whether or not there is an update, so the
     // text block beside it starts and ends on the same pixels in both states.
     final Widget trailingRow = Visibility(
@@ -441,9 +447,17 @@ class AppListTile extends StatelessWidget {
                 label: canUpdate ? tr('update') : tr('install'),
               ): () {
                 if (!appsProvider.areDownloadsRunning()) {
-                  appsProvider.downloadAndInstallLatestApps([
-                    appId,
-                  ], appNavigatorKey.currentContext);
+                  appsProvider
+                      .downloadAndInstallLatestApps([
+                        appId,
+                      ], appNavigatorKey.currentContext)
+                      .catchError((e) {
+                        final ctx = context.mounted
+                            ? context
+                            : appNavigatorKey.currentContext;
+                        if (ctx != null && ctx.mounted) showError(e, ctx);
+                        return <String>[];
+                      });
                 }
               },
             CustomSemanticsAction(label: tr('remove')): () {
@@ -567,6 +581,24 @@ class AppListTile extends StatelessWidget {
                                             ),
                                           ),
                                         ),
+                                      if (hasAutoDisabledSetting)
+                                        Padding(
+                                          padding: const EdgeInsets.only(
+                                            left: 4,
+                                          ),
+                                          child: Tooltip(
+                                            message: tr(
+                                              'autoDisabledSettingIndicator',
+                                            ),
+                                            child: Icon(
+                                              Icons.info_outline,
+                                              size: AppIconSizes.small,
+                                              color: Theme.of(
+                                                context,
+                                              ).colorScheme.tertiary,
+                                            ),
+                                          ),
+                                        ),
                                     ],
                                   ),
                                   if (!metrics.isDense) _authorText(),
@@ -682,7 +714,10 @@ class AppListTile extends StatelessWidget {
                               appId,
                             ], appNavigatorKey.currentContext)
                             .catchError((e) {
-                              if (context.mounted) showError(e, context);
+                              final ctx = context.mounted
+                                  ? context
+                                  : appNavigatorKey.currentContext;
+                              if (ctx != null && ctx.mounted) showError(e, ctx);
                               return <String>[];
                             }),
                       );
@@ -1125,8 +1160,9 @@ class _VersionLabel extends StatelessWidget {
     // Versions are never shortened. A version the reader cannot see in full
     // tells them nothing about what is being compared, so the text wraps onto
     // as many lines as it needs rather than ellipsising — at any text scale.
+    final versionStyle = TextStyle(fontSize: isDense ? 11 : 14);
     final versionText = DefaultTextStyle.merge(
-      style: TextStyle(fontSize: isDense ? 11 : 14),
+      style: versionStyle,
       child: Directionality(
         // The "old → new" transition uses an LTR-only arrow glyph; under an
         // RTL Directionality it gets bidi-mirrored and reordered, making it
@@ -1136,6 +1172,13 @@ class _VersionLabel extends StatelessWidget {
             : Directionality.of(context),
         child: Text(
           installedVersionText(app),
+          // Android's Roboto has no "→", and the font that draws it instead is
+          // taller, which made an update's line 1dp taller than a plain one.
+          // Every line takes the app font's own height.
+          strutStyle: StrutStyle.fromTextStyle(
+            DefaultTextStyle.of(context).style.merge(versionStyle),
+            forceStrutHeight: true,
+          ),
           style: TextStyle(
             fontStyle: isVersionPseudo(app) ? FontStyle.italic : null,
             color: updateColor,

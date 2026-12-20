@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:easy_localization/easy_localization.dart';
 
 import 'package:obtainium/custom_errors.dart';
+import 'package:obtainium/models/app.dart';
 import 'package:obtainium/core/logging/app_logger.dart';
 
 import 'package:obtainium/providers/app_json_migration.dart';

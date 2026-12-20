@@ -4,6 +4,7 @@ import 'package:android_package_manager/android_package_manager.dart';
 import 'package:easy_localization/easy_localization.dart';
 import 'package:obtainium/core/logging/app_logger.dart';
 import 'package:obtainium/custom_errors.dart';
+import 'package:obtainium/models/version_plan.dart';
 import 'package:obtainium/providers/apk_version.dart';
 import 'package:obtainium/providers/apps_provider.dart';
 import 'package:obtainium/providers/source_provider.dart';
@@ -41,6 +42,15 @@ App? latestApkVersionWithoutReading(App app, {App? previous}) {
   return null;
 }
 
+/// Whether [app]'s release version is the versionName its source read from
+/// the APK itself (HTML and direct APK links in APK mode). A release held back
+/// by the minimum update age is not: its version and link are the previous
+/// release's, and the link may already serve the withheld build.
+bool _releaseVersionIsApkVersionName(App app) =>
+    app.heldVersion == null &&
+    app.additionalSettings[versionSourceSetting] == VersionSource.apk.name &&
+    persistedVersionIsPseudo(app.settings) == false;
+
 /// The APK [app] would install: its preferred one, clamped as downloadApp
 /// clamps it.
 MapEntry<String, String> _preferredApk(App app) =>
@@ -55,16 +65,38 @@ extension AppsProviderVersions on AppsProvider {
   /// otherwise from a full download, which stays in the download cache so
   /// installing the APK later does not fetch it again. Nothing is read when
   /// [latestApkVersionWithoutReading] can settle it from [previous], the app as
-  /// it was before this check.
+  /// it was before this check, except over byte ranges when the release goes by
+  /// the APK's own versionName.
   Future<App> resolveLatestApkVersion(App app, {App? previous}) async {
     final settled = latestApkVersionWithoutReading(app, previous: previous);
-    if (settled != null) return settled;
-    final target = app.copyWith(
+    App target() => app.copyWith(
       preferredApkIndex: app.preferredApkIndex.clamp(0, app.apkUrls.length - 1),
     );
+    if (settled != null) {
+      if (settled.latestVersionCode == null ||
+          !_releaseVersionIsApkVersionName(settled)) {
+        return settled;
+      }
+      // A rebuild can keep the versionName the release goes by while its
+      // versionCode moves on, so the APK is read again where byte ranges make
+      // that cheap. Otherwise, or should that fail, the earlier reading stands.
+      try {
+        final version = await _readApkVersionOverRanges(target());
+        if (version == null) return settled;
+        return settled.copyWith(
+          latestVersionCode: version.versionCode,
+          latestVersionName: version.versionName,
+        );
+      } catch (e) {
+        AppLogger.warn(
+          'Could not read the latest APK version of ${app.id}: $e',
+        );
+        return settled;
+      }
+    }
     final version =
-        await _readApkVersionOverRanges(target) ??
-        await _readApkVersionFromDownload(target);
+        await _readApkVersionOverRanges(target()) ??
+        await _readApkVersionFromDownload(target());
     return app.copyWith(
       latestVersionCode: version.versionCode,
       latestVersionName: version.versionName,

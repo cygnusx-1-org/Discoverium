@@ -11,13 +11,16 @@ import 'package:obtainium/components/qr_code_image.dart';
 import 'package:obtainium/pages/app_additional_options.dart';
 import 'package:obtainium/components/ui_widgets.dart';
 import 'package:obtainium/components/app_detail_widgets.dart';
+import 'package:obtainium/components/auto_disabled_setting_notice.dart';
 import 'package:obtainium/theme.dart';
+import 'package:obtainium/models/version_plan.dart';
 import 'package:obtainium/providers/apps_provider.dart';
 import 'package:obtainium/utils/format_utils.dart';
 import 'package:obtainium/providers/notifications_provider.dart';
 import 'package:obtainium/core/logging/app_logger.dart';
 import 'package:obtainium/providers/settings_provider.dart';
 import 'package:obtainium/providers/source_provider.dart';
+import 'package:obtainium/providers/web_view_theme_bridge.dart';
 import 'package:obtainium/utils/update_health.dart';
 import 'package:obtainium/utils/locale_utils.dart';
 import 'package:obtainium/main.dart';
@@ -74,6 +77,7 @@ class _AppPageState extends State<AppPage> {
   bool _webViewReady = false;
   bool get webViewReady => _webViewReady;
   String? _webViewError;
+  final WebViewThemeTracker _webViewTheme = WebViewThemeTracker();
   bool _pendingAppIdChange = false;
   AppInMemory? prevApp;
   bool updating = false;
@@ -186,6 +190,17 @@ class _AppPageState extends State<AppPage> {
       _sourceProvider = context.read<SourceProvider>();
       _initialized = true;
     }
+    _syncWebViewTheme();
+  }
+
+  void _syncWebViewTheme() {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    if (_webViewTheme.dark == dark) return;
+    if (_webViewTheme.update(dark)) {
+      webViewController = null;
+      webViewLoaded = false;
+    }
+    unawaited(WebViewThemeBridge.instance.setDark(dark));
   }
 
   @override
@@ -320,6 +335,7 @@ class _AppPageState extends State<AppPage> {
     return refreshAppMetadata(
       context,
       appId: appId,
+      allowDisabled: true,
       onBusyChanged: (busy) {
         updating = busy;
         if (mounted) setState(() {});
@@ -396,6 +412,15 @@ class _AppPageState extends State<AppPage> {
     if (app == null) return;
     settingsProvider.selectionClick();
     app.app = app.app.copyWith(disabled: !app.app.disabled);
+    unawaited(appsProvider.saveApps([app.app]));
+  }
+
+  void toggleSkippedVersion(AppInMemory app) {
+    settingsProvider.selectionClick();
+    final skipped = app.app.skippedVersion == app.app.latestVersion;
+    app.app = app.app.copyWith(
+      skippedVersion: skipped ? null : app.app.latestVersion,
+    );
     unawaited(appsProvider.saveApps([app.app]));
   }
 
@@ -615,6 +640,22 @@ class _AppPageState extends State<AppPage> {
           tooltip: tr('openReleasePage'),
           icon: const Icon(Icons.open_in_new),
         ),
+      if (app != null &&
+          !trackOnly &&
+          canSkipLatestVersion(app.app, settingsProvider))
+        IconButton(
+          onPressed: app.downloadProgress != null || updating
+              ? null
+              : () => toggleSkippedVersion(app),
+          tooltip: app.app.skippedVersion == app.app.latestVersion
+              ? tr('stopSkippingVersion')
+              : tr('skipThisVersion'),
+          icon: Icon(
+            app.app.skippedVersion == app.app.latestVersion
+                ? Icons.undo_rounded
+                : Icons.skip_next_rounded,
+          ),
+        ),
       if (trackOnly &&
           app?.app.installedVersion != null &&
           app?.app.installedVersion == app?.app.latestVersion)
@@ -790,59 +831,74 @@ class _AppPageState extends State<AppPage> {
     ];
   }
 
-  Widget _buildAppIcon(AppInMemory? app) {
-    final icon = AppIcon(bytes: app?.icon, size: 56, radius: 14);
-    if (app == null || app.installedInfo == null) return icon;
-    void openApp() {
-      settingsProvider.lightImpact();
-      packageManager.openApp(app.app.id);
-    }
-
-    // Not a remote stop on TV, matching the app list's rows.
-    return ExcludeFocus(
-      excluding: settingsProvider.isTV,
-      child: AppIconAction(
-        semanticLabel: tr('openApp', args: [app.name]),
-        onTap: openApp,
-        borderRadius: 14,
-        child: icon,
-      ),
-    );
-  }
-
   Widget _buildHeaderSection(AppInMemory? app) {
+    final installed = app?.installedInfo != null;
     return _buildSection(
       true,
       true,
+      padding: EdgeInsets.zero,
       children: [
-        Row(
-          children: [
-            _buildAppIcon(app),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    app?.name ?? tr('app'),
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    tr('byX', args: [app?.author ?? tr('unknown')]),
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
+        // Not a remote stop on TV, matching the app list's rows: the action
+        // bar has its own Open button there.
+        ExcludeFocus(
+          excluding: settingsProvider.isTV,
+          child: AppHeaderCard(
+            icon: AppIcon(bytes: app?.icon, size: 56, radius: 14),
+            name: app?.name ?? tr('app'),
+            author: app?.author ?? tr('unknown'),
+            isTV: settingsProvider.isTV,
+            onOpen: installed
+                ? () {
+                    settingsProvider.lightImpact();
+                    packageManager.openApp(app!.app.id);
+                  }
+                : null,
+          ),
         ),
       ],
     );
+  }
+
+  /// Acts on a notice that a version setting was turned off automatically:
+  /// [enable] turns it back on (and checks again), otherwise it stays off and
+  /// the notice is dismissed. Only reading the version from the APK is turned
+  /// off this way here; Discoverium has no installed-version matching to turn
+  /// off.
+  Future<void> _setAutoDisabledSetting(String setting, bool enable) async {
+    final aim = appsProvider.apps[appId];
+    if (aim == null) return;
+    try {
+      final settings = Map<String, dynamic>.from(aim.app.additionalSettings);
+      if (setting == extractVersionFromApkSetting) {
+        final source = enable ? VersionSource.apk : VersionSource.pseudo;
+        settings[versionSourceSetting] = source.name;
+        syncVersionSourceSettings(
+          settings,
+          source,
+          SourceProvider()
+              .getSource(aim.app.url, overrideSource: aim.app.overrideSource)
+              .versionCapabilities,
+        );
+      }
+      removeAutoDisabledSettingNotice(settings, setting);
+      await appsProvider.saveApps(
+        [aim.app.copyWith(additionalSettings: settings)],
+        attemptToCorrectInstallStatus: false,
+        reuseInstalledInfo: true,
+      );
+      if (!enable || !mounted) return;
+      await refreshAppMetadata(
+        context,
+        appId: appId,
+        allowDisabled: true,
+        onBusyChanged: (busy) {
+          updating = busy;
+          if (mounted) setState(() {});
+        },
+      );
+    } catch (e) {
+      if (mounted) showError(e, context);
+    }
   }
 
   List<Widget> _buildVersionInfoSections(AppInMemory? app) {
@@ -884,14 +940,30 @@ class _AppPageState extends State<AppPage> {
                 ],
               ),
             ),
+          if (app?.app != null)
+            AutoDisabledSettingNotice(
+              app: app!.app,
+              onTurnOn: (setting) =>
+                  unawaited(_setAutoDisabledSetting(setting, true)),
+              onKeepOff: (setting) =>
+                  unawaited(_setAutoDisabledSetting(setting, false)),
+            ),
           () {
             String l = appInstalledVersionText(app?.app, settingsProvider);
             final upToDate =
                 app == null ||
                 !appHasOfferableUpdate(app.app, settingsProvider);
-            if (!upToDate) {
+            // A skipped release is still named, so it can be told apart from
+            // there being none.
+            final skipped =
+                app != null &&
+                app.app.skippedVersion != null &&
+                app.app.skippedVersion == app.app.latestVersion &&
+                canSkipLatestVersion(app.app, settingsProvider);
+            if (!upToDate || skipped) {
               l +=
                   '\n${app.app.latestVersionName ?? app.app.latestVersion} ${tr('latest')}';
+              if (skipped) l += ' (${tr('versionSkipped')})';
             }
             return Text(
               l,
@@ -1330,18 +1402,7 @@ class _AppPageState extends State<AppPage> {
               ),
             ),
             ...a.certificateHashes.map(
-              (h) => Tooltip(
-                message: tr('copyToClipboard'),
-                child: GestureDetector(
-                  onLongPress: () {
-                    copyToClipboard(context, h);
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2),
-                    child: Text(h, style: theme.textTheme.bodySmall),
-                  ),
-                ),
-              ),
+              (h) => CertificateHashText(packageName: a.app.id, hash: h),
             ),
           ],
         ),
@@ -1733,13 +1794,6 @@ class _AppPageState extends State<AppPage> {
                     child: RefreshIndicator(
                       onRefresh: () async {
                         if (app != null) {
-                          if (app.app.disabled) {
-                            showMessage(
-                              tr('appDisabledNoUpdateCheck'),
-                              context,
-                            );
-                            return;
-                          }
                           await getUpdate(context);
                         }
                       },

@@ -16,6 +16,7 @@ import 'package:obtainium/app_sources/apk4free.dart';
 import 'package:obtainium/app_sources/apkmirror.dart';
 import 'package:obtainium/app_sources/apkpure.dart';
 import 'package:obtainium/app_sources/app_source.dart';
+import 'package:obtainium/models/version_plan.dart';
 import 'package:obtainium/app_sources/aptoide.dart';
 import 'package:obtainium/app_sources/codeberg.dart';
 import 'package:obtainium/app_sources/coolapk.dart';
@@ -276,7 +277,7 @@ class SourceProvider {
     // Adding an app must honor the minimum update age too. Sources that can
     // look back already return an older eligible release, so this only blocks
     // sources whose latest release is too young and has no older alternative.
-    if (currentApp == null && !trackOnly) {
+    if (rejectsTooYoungRelease(currentApp, trackOnly: trackOnly)) {
       final minAgeDays = await effectiveMinUpdateAgeDays(additionalSettings);
       if (isReleaseTooYoung(apk.releaseDate, minAgeDays)) {
         throw MinUpdateAgeError(apk.releaseDate!, minAgeDays)
@@ -286,7 +287,18 @@ class SourceProvider {
 
     final settingsProvider = SettingsProvider();
     await settingsProvider.initializeSettings();
-    if (!source.suppressStandardVersionExtraction) {
+    final versionSource = resolveVersionSource(
+      source.versionCapabilities,
+      additionalSettings,
+    );
+    if (versionSource == VersionSource.releaseDate) {
+      if (apk.releaseDate == null) {
+        throw NoReleaseDateError()..url = standardUrl;
+      }
+      apk = apk.copyWith(
+        version: apk.releaseDate!.microsecondsSinceEpoch.toString(),
+      );
+    } else if (!source.suppressStandardVersionExtraction) {
       final String? extractedVersion = extractVersionWithGlobalDefault(
         additionalSettings,
         settingsProvider,
@@ -298,13 +310,6 @@ class SourceProvider {
       if (extractedVersion != null) {
         apk = apk.copyWith(version: extractedVersion);
       }
-    }
-
-    if (additionalSettings['releaseDateAsVersion'] == true &&
-        apk.releaseDate != null) {
-      apk = apk.copyWith(
-        version: apk.releaseDate!.microsecondsSinceEpoch.toString(),
-      );
     }
     apk = apk.copyWith(
       apkUrls: filterApks(
@@ -386,6 +391,7 @@ class SourceProvider {
       newerReleasesFilteredOut: apk.newerReleasesFilteredOut,
       updateHealthEnabled: currentApp?.updateHealthEnabled ?? true,
       updateHealthDismissedVersion: currentApp?.updateHealthDismissedVersion,
+      skippedVersion: currentApp?.skippedVersion,
     );
     return source.postProcessApp(finalApp);
   }
@@ -765,7 +771,13 @@ bool latestApkVersionChanged(App before, App after) =>
 /// downgrades included, which is the only thing that switch can mean. A git
 /// hash that differs on its own is still not a different version. For a
 /// track-only app, any release version that names a different release.
+///
+/// Nothing is offered while the latest release is the one the user chose to
+/// skip (see [App.skippedVersion]).
 bool appHasOfferableUpdate(App app, SettingsProvider settingsProvider) {
+  if (app.skippedVersion != null && app.skippedVersion == app.latestVersion) {
+    return false;
+  }
   if (settingsProvider.hideDowngrades) return appHasUpdate(app);
   if (app.settings.getBool('trackOnly')) {
     final installed = app.installedVersion;
@@ -779,3 +791,8 @@ bool appHasOfferableUpdate(App app, SettingsProvider settingsProvider) {
             withoutGitHash(versions.latestName),
           ));
 }
+
+/// Whether the user can choose to skip [app]'s latest release: one would be
+/// offered were it not skipped already.
+bool canSkipLatestVersion(App app, SettingsProvider settingsProvider) =>
+    appHasOfferableUpdate(app.copyWith(skippedVersion: null), settingsProvider);

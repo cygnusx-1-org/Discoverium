@@ -39,6 +39,7 @@ class MainActivity : FlutterActivity() {
         const val SAF_ACCESS_CHANNEL = "dev.imranr.obtainium/saf_access"
         const val DOCUMENT_TREE_CHANNEL = "dev.imranr.obtainium/document_tree"
         const val CERTIFICATE_CHANNEL = "dev.imranr.obtainium/certificate"
+        const val WEB_VIEW_THEME_CHANNEL = "dev.imranr.obtainium/web_view_theme"
         const val APK_MIME = "application/vnd.android.package-archive"
 
         /** Both modes of a picked SAF tree; shared_storage only handles one. */
@@ -313,6 +314,21 @@ class MainActivity : FlutterActivity() {
                             onError = { result.error("DELETE_FAILED", it.message, null) },
                         )
                     }
+                }
+                else -> result.notImplemented()
+            }
+        }
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            WEB_VIEW_THEME_CHANNEL,
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "setDark" -> {
+                    theme.applyStyle(
+                        if (call.arguments == true) R.style.DarkWebView else R.style.LightWebView,
+                        true,
+                    )
+                    result.success(null)
                 }
                 else -> result.notImplemented()
             }

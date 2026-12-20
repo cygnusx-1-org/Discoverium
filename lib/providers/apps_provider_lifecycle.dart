@@ -13,6 +13,7 @@ import 'package:obtainium/core/logging/app_logger.dart';
 import 'package:obtainium/components/generated_form_renderer.dart';
 import 'package:obtainium/utils/color_utils.dart';
 import 'package:obtainium/providers/app_json_migration.dart';
+import 'package:obtainium/models/version_plan.dart';
 import 'package:obtainium/providers/apps_provider.dart';
 import 'package:obtainium/providers/notifications_provider.dart';
 import 'package:obtainium/providers/settings_provider.dart';
@@ -219,15 +220,24 @@ extension AppsProviderLifecycle on AppsProvider {
       app!.app.url,
       overrideSource: app.app.overrideSource,
     );
+    final plan = resolveVersionPlan(
+      source.versionCapabilities,
+      app.app.additionalSettings,
+    );
+    if (!plan.matchingAvailable) {
+      return false;
+    }
+    final latestIsPseudo = persistedVersionIsPseudo(app.app.settings);
+    final extractionPending =
+        latestIsPseudo == null && plan.source == VersionSource.apk;
     final bool isHTMLWithNoVersionDetection =
-        (source is HTML &&
-        app.app.settings
-                .getStringOrNull('versionExtractionRegEx')
-                ?.isNotEmpty !=
-            true);
+        source is HTML &&
+        plan.source != VersionSource.regex &&
+        latestIsPseudo != false &&
+        !extractionPending;
     return versionDetectionPossible(
       trackOnly: app.app.settings.getBool('trackOnly'),
-      releaseDateAsVersion: app.app.settings.getBool('releaseDateAsVersion'),
+      releaseDateAsVersion: plan.source == VersionSource.releaseDate,
       isHtmlWithNoVersionDetection: isHTMLWithNoVersionDetection,
       versionDetectionDisallowed: source.versionDetectionDisallowed,
       realInstalledVersion: realInstalledVersionOf(app.app, app.installedInfo),
@@ -589,13 +599,14 @@ extension AppsProviderLifecycle on AppsProvider {
                     GeneratedFormSwitch(
                       'rmAppEntry',
                       label: tr('removeFromObtainium'),
-                      value: true,
+                      value: settingsProvider.removeDialogRemoveEntryDefault,
                     ),
                   ],
                   [
                     GeneratedFormSwitch(
                       'uninstallApp',
                       label: tr('uninstallFromDevice'),
+                      value: settingsProvider.removeDialogUninstallDefault,
                     ),
                   ],
                 ],

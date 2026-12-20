@@ -34,13 +34,22 @@ class FdroidIndexCache {
     if (res.statusCode == 304) {
       if (bodyFile.existsSync()) {
         try {
-          final body = utf8.decode(await bodyFile.readAsBytes());
+          final bytes = await bodyFile.readAsBytes();
+          // A body that is not UTF-8 throws here, and is fetched afresh,
+          // rather than when the source reads it.
+          utf8.decode(bytes);
           _writeMeta(metaFile, res.headers);
-          return Response(
-            body,
+          // A 304 carries no Content-Type, and http treats a body without one
+          // as Latin-1, which an index in any other script cannot pass.
+          // Indexes are UTF-8.
+          return Response.bytes(
+            bytes,
             200,
             request: res.request ?? Request('GET', Uri.parse(url)),
-            headers: res.headers,
+            headers: {
+              ...res.headers,
+              'content-type': 'application/octet-stream; charset=utf-8',
+            },
           );
         } catch (e) {
           AppLogger.warn('Failed to read cached F-Droid index: $e');

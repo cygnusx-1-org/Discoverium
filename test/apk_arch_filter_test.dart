@@ -141,6 +141,28 @@ void main() {
       );
     });
 
+    test('ignores "universal" in the app name of ABI-specific APKs', () async {
+      // Upstream #3556: an app named "universal-…" must not make every one of
+      // its builds look universal.
+      expect(
+        await _pick([
+          'universal-patch-manager-v2.0.0-arm64-v8a.apk',
+          'universal-patch-manager-v2.0.0-armeabi-v7a.apk',
+          'universal-patch-manager-v2.0.0-x86.apk',
+          'universal-patch-manager-v2.0.0-x86_64.apk',
+        ], _arm64Only),
+        ['universal-patch-manager-v2.0.0-arm64-v8a.apk'],
+      );
+      expect(
+        await _pick([
+          'universal-patch-manager-v2.0.0-arm64-v8a.apk',
+          'universal-patch-manager-v2.0.0-armeabi-v7a.apk',
+          'universal-patch-manager-v2.0.0-universal.apk',
+        ], _arm64Only),
+        ['universal-patch-manager-v2.0.0-arm64-v8a.apk'],
+      );
+    });
+
     test('drops builds the device cannot run', () async {
       expect(
         await _pick(['app.apk', 'app-arm64.apk', 'app-x86_64.apk'], _arm32),

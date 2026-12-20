@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -60,6 +61,41 @@ void main() {
     expect(second.body, 'index-body');
     expect(calls, 2);
   });
+
+  test(
+    'serves a cached body outside Latin-1 on a 304 without a Content-Type',
+    () async {
+      // IzzyOnDroid's index carries text in every script, and its 304s carry
+      // only an ETag.
+      const body = '{"name":"天気 → ü"}';
+      final requests = <Map<String, String>>[];
+      final cache = FdroidIndexCache(() async => dir);
+
+      Future<Response> request(String url, Map<String, String> headers) async {
+        requests.add(headers);
+        if (headers.isEmpty) {
+          return Response.bytes(
+            utf8.encode(body),
+            200,
+            headers: {'content-type': 'application/json', 'etag': '"v1"'},
+            request: Request('GET', Uri.parse(url)),
+          );
+        }
+        return response('', 304, headers: {'etag': '"v1"'});
+      }
+
+      await cache.fetch('https://example.com/index-v2.json', request);
+      final cached = await cache.fetch(
+        'https://example.com/index-v2.json',
+        request,
+      );
+      expect(cached.statusCode, 200);
+      expect(cached.body, body);
+      // The conditional request alone: no second download of the index.
+      expect(requests, hasLength(2));
+      expect(requests.last['If-None-Match'], '"v1"');
+    },
+  );
 
   test('does not keep a cache entry without validators', () async {
     var calls = 0;

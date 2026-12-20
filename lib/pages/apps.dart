@@ -561,6 +561,7 @@ class AppsPageState extends State<AppsPage> {
                 .map((a) => a.copyWith(categories: categories))
                 .toList();
             unawaited(appsProvider.saveApps(changed));
+            if (mounted) clearSelected();
           }
         }
       } catch (err) {
@@ -1252,7 +1253,9 @@ class AppsPageState extends State<AppsPage> {
       groupBy,
       sourceProvider,
     );
-    if (!_collapseStateInitDone) {
+    if (!_collapseStateInitDone &&
+        !appsProvider.loadingApps &&
+        appsProvider.apps.isNotEmpty) {
       _collapseStateInitDone = true;
       if (settingsProvider.collapseGroupsOnStartup) {
         collapsedGroups = Set<String?>.from(listedGroups);
@@ -1546,6 +1549,7 @@ class _BulkUpdateDialogState extends State<_BulkUpdateDialog> {
     final versionLabel = isUpdate
         ? '${aim.app.installedVersion} → $latest'
         : latest;
+    final versionStyle = tt.bodySmall?.copyWith(color: cs.onSurfaceVariant);
     return CheckboxListTile(
       dense: true,
       contentPadding: const EdgeInsets.only(left: 4, right: 4),
@@ -1596,7 +1600,15 @@ class _BulkUpdateDialogState extends State<_BulkUpdateDialog> {
                 versionLabel,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+                // As in the app list: the arrow's fallback font must not make
+                // an update's row taller than a new install's.
+                strutStyle: versionStyle == null
+                    ? null
+                    : StrutStyle.fromTextStyle(
+                        versionStyle,
+                        forceStrutHeight: true,
+                      ),
+                style: versionStyle,
               ),
             ),
         ],

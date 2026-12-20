@@ -21,6 +21,7 @@ import 'package:obtainium/installers/shizuku_installer.dart';
 import 'package:obtainium/installers/stock_installer.dart';
 import 'package:obtainium/installers/install_utils.dart';
 import 'package:obtainium/providers/apps_provider.dart';
+import 'package:obtainium/providers/external_install_bridge.dart';
 import 'package:obtainium/core/logging/app_logger.dart';
 import 'package:obtainium/providers/notifications_provider.dart';
 import 'package:obtainium/providers/settings_provider.dart';
@@ -41,14 +42,13 @@ const int _androidApiLevelR = 30;
 const double _installingProgressSentinel = -1;
 const int _downloadCompleteProgress = 100;
 const int _remainingStepsProgress = 90;
-// Package IDs of "Verified Apps" (formerly AppVerifier) and its known forks
-// that accept a shared APK for verification before installation.
+// Package IDs of "Verified Apps" that can open an APK for verification before
+// installation, in the order they are tried.
 const List<String> _verifiedAppsPackageIds = [
-  'dev.soupslurpr.appverifier', // AppVerifier (original)
-  'com.roundsalmon4.appverifier', // AppVerifierBG fork
   'org.privacyguides.verifiedapps', // Privacy Guides "Verified Apps"
   'org.privacyguides.verifiedapps.play', // Privacy Guides "Verified Apps" (Play)
 ];
+const String _apkMimeType = 'application/vnd.android.package-archive';
 
 // A silent background install can't report completion synchronously — the
 // platform install API's result never arrives while backgrounded (#896). The
@@ -96,6 +96,19 @@ void _discardDownload(Iterable<File> files, String appId) {
 // giving up and reporting the error (#2894). Matches the wait used when an
 // install needs the user to return.
 const Duration _backgroundRetryWait = Duration(minutes: 5);
+
+Future<void> waitForReturnFromOtherApp(
+  Stream<FGBGType> events, {
+  Duration leaveTimeout = const Duration(seconds: 5),
+}) async {
+  final left = await events
+      .firstWhere((t) => t == FGBGType.background)
+      .then((_) => true)
+      .timeout(leaveTimeout, onTimeout: () => false);
+  if (left) {
+    await events.firstWhere((t) => t == FGBGType.foreground);
+  }
+}
 
 /// Whether an install should be confirmed by polling the package state in
 /// addition to awaiting the installer result (#3255, #3369).
@@ -894,7 +907,7 @@ extension AppsProviderInstall on AppsProvider {
   }) async {
     final downloadFiles = download ?? [file.file];
     if (firstTimeWithContext != null) {
-      await _shareWithVerifiedApps(file, firstTimeWithContext);
+      await _shareForVerification(file, firstTimeWithContext);
     }
     final newInfo = await packageManager.getPackageArchiveInfo(
       archiveFilePath: file.file.path,
@@ -1060,30 +1073,48 @@ extension AppsProviderInstall on AppsProvider {
     }
   }
 
-  Future<void> _shareWithVerifiedApps(
+  Future<void> _shareForVerification(
     DownloadedApk file,
     BuildContext context,
   ) async {
-    if (!settingsProvider.beforeNewInstallsShareToAppVerifier) return;
-    var anyInstalled = false;
-    for (final id in _verifiedAppsPackageIds) {
-      if (await getInstalledInfo(id) != null) {
-        anyInstalled = true;
-        break;
-      }
+    final mode = settingsProvider.verificationShareMode;
+    if (mode == VerificationShareMode.none) return;
+    if (mode == VerificationShareMode.anyApp) {
+      unawaited(
+        Fluttertoast.showToast(
+          msg: tr('shareForVerificationToast'),
+          toastLength: Toast.LENGTH_LONG,
+        ),
+      );
+      await SharePlus.instance.share(
+        ShareParams(files: [XFile(file.file.path, mimeType: _apkMimeType)]),
+      );
+      return;
     }
-    if (!anyInstalled) return;
-    final XFile f = XFile(
+    await waitForUserToReturnToForeground(context);
+    final uri = await ExternalInstallerBridge.instance.contentUriForFile(
       file.file.path,
-      mimeType: 'application/vnd.android.package-archive',
     );
-    unawaited(
-      Fluttertoast.showToast(
-        msg: tr('appVerifierInstructionToast'),
-        toastLength: Toast.LENGTH_LONG,
-      ),
-    );
-    await SharePlus.instance.share(ShareParams(files: [f]));
+    if (uri == null) return;
+    for (final id in _verifiedAppsPackageIds) {
+      final intent = AndroidIntent(
+        action: 'android.intent.action.VIEW',
+        data: uri,
+        type: _apkMimeType,
+        package: id,
+        flags: <int>[Flag.FLAG_GRANT_READ_URI_PERMISSION],
+      );
+      if (await intent.canResolveActivity() != true) continue;
+      unawaited(
+        Fluttertoast.showToast(
+          msg: tr('shareForVerificationToast'),
+          toastLength: Toast.LENGTH_LONG,
+        ),
+      );
+      await intent.launch();
+      await waitForReturnFromOtherApp(FGBGEvents.instance.stream);
+      return;
+    }
   }
 
   Future<String> getStorageRootPath() async {
@@ -1272,7 +1303,7 @@ extension AppsProviderInstall on AppsProvider {
       final refreshBeforeDownload = apps[id]!.needsRefreshBeforeDownload;
       if (refreshBeforeDownload) {
         try {
-          await checkUpdate(apps[id]!.app.id);
+          await checkUpdate(apps[id]!.app.id, allowDisabled: context != null);
         } catch (e) {
           // A single app failing to refresh must not abort the whole batch;
           // record it and let the remaining apps proceed.
@@ -1492,7 +1523,7 @@ extension AppsProviderInstall on AppsProvider {
       MapEntry<String, String>? fileUrl;
       final refreshBeforeDownload = apps[id]!.needsRefreshBeforeDownload;
       if (refreshBeforeDownload) {
-        await checkUpdate(apps[id]!.app.id);
+        await checkUpdate(apps[id]!.app.id, allowDisabled: true);
       }
       if (apps[id]!.app.apkUrls.isNotEmpty ||
           apps[id]!.app.otherAssetUrls.isNotEmpty) {
@@ -1747,6 +1778,7 @@ extension AppsProviderInstall on AppsProvider {
     if (appEntry == null) return;
     // Nothing to install (e.g. the download was cancelled): skip silently.
     if (downloadedFile == null && downloadedDir == null) return;
+    appEntry.installedInfo = await getInstalledInfo(id);
     // Verify the signing certificate(s) before any install attempt so a
     // mismatched or unverifiable APK never reaches the installer (#2922).
     final apkSigningInfo = downloadedFile != null
@@ -1810,6 +1842,7 @@ extension AppsProviderInstall on AppsProvider {
           googlePlayDefault: settingsProvider.shizukuPretendToBeGooglePlay,
         ),
         'requestUpdateOwnership': appEntry.installedInfo == null,
+        'gentleUpdate': needBGWorkaround,
       };
       if (downloadedFile != null) {
         if (needBGWorkaround) {
